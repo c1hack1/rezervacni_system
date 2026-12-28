@@ -64,12 +64,23 @@
 
     <p id="offline" role="alert" class="hidden rounded-xl bg-field text-busy font-medium px-4 py-3"></p>
 
+    <!-- Zamčeno: ukáže se, dokud zařízení nezná správný PIN -->
+    <form id="lock" class="panel hidden max-w-md">
+      <h2 class="heading">Posilovna je zamčená</h2>
+      <p id="lock-text" role="alert" class="mt-2 mb-4 text-muted"></p>
+      <label for="pin" class="label">PIN (8 číslic)</label>
+      <input id="pin" class="field text-center font-display font-bold text-2xl tracking-widest" type="text"
+             inputmode="numeric" maxlength="12" autocomplete="off">
+      <button type="submit" id="unlock"
+              class="w-full min-h-[52px] mt-3 rounded-xl bg-lime text-ink font-semibold disabled:opacity-50">Odemknout</button>
+    </form>
+
     <!-- Stav posilovny -->
     <section id="status" class="rounded-2xl p-5 sm:p-7 text-ink bg-card">
       <p class="font-display font-bold text-4xl sm:text-5xl text-muted">Načítám…</p>
     </section>
 
-    <div class="grid gap-4 md:grid-cols-2 md:items-start">
+    <div id="content" class="grid gap-4 md:grid-cols-2 md:items-start">
 
       <!-- Nová rezervace -->
       <form id="form" class="panel space-y-6" novalidate>
@@ -207,7 +218,8 @@
     }
 
     // ---------- Úložiště (Firebase Realtime Database) ----------
-    // Tahle konfigurace není tajná, přístup hlídají pravidla databáze.
+    // Tahle konfigurace není tajná. Přístup hlídají pravidla databáze, která pustí jen
+    // toho, kdo zná PIN. PIN je jen v pravidlech a do tohoto souboru NEPATŘÍ.
     const firebaseConfig = {
       apiKey: 'AIzaSyAtFwASkSBFXaS4__xdVOVHSuCj_ktKSu0',
       authDomain: 'posilovna-42126.firebaseapp.com',
@@ -221,16 +233,18 @@
     const toList = (value) => Object.entries(value ?? {}).map(([id, r]) => ({ note: '', ...r, id }));
 
     const store = {
-      async connect({ onData, onOnline, onError }) {
+      async connect(pin, { onData, onOnline, onError }) {
         try {
-          const [{ initializeApp }, fb] = await Promise.all([
-            import(`${SDK}/firebase-app.js`), import(`${SDK}/firebase-database.js`),
-          ]);
-          this.fb = fb;
-          this.db = fb.getDatabase(initializeApp(firebaseConfig));
-          this.all = fb.ref(this.db, 'rezervace');
-          fb.onValue(fb.ref(this.db, '.info/connected'), (snap) => onOnline(snap.val() === true));
-          fb.onValue(this.all, (snap) => onData(toList(snap.val())), onError);
+          if (!this.db) {
+            const [{ initializeApp }, fb] = await Promise.all([
+              import(`${SDK}/firebase-app.js`), import(`${SDK}/firebase-database.js`),
+            ]);
+            this.fb = fb;
+            this.db = fb.getDatabase(initializeApp(firebaseConfig));
+            fb.onValue(fb.ref(this.db, '.info/connected'), (snap) => onOnline(snap.val() === true));
+          }
+          this.all = this.fb.ref(this.db, `rezervace/pin-${pin}`);
+          this.fb.onValue(this.all, (snap) => onData(toList(snap.val())), onError);
         } catch (err) { onError(err); }
       },
       // Vrátí kolidující rezervace; prázdné pole znamená, že je uloženo.
@@ -565,26 +579,74 @@
     setDefaultStart();
     renderForm();
 
+    // PIN se zadává jednou, zařízení si ho pak pamatuje.
+    const PIN_KEY = 'posilovna.pin';
+    function savedPin() { try { return localStorage.getItem(PIN_KEY) ?? ''; } catch { return ''; } }
+    function rememberPin(pin) { try { localStorage.setItem(PIN_KEY, pin); } catch {} }
+    function showLock(text) {
+      clearTimeout(offlineTimer);
+      showOffline('');
+      $('lock-text').textContent = text;
+      $('unlock').disabled = false;
+      $('lock').classList.remove('hidden');
+      $('status').classList.add('hidden');
+      $('content').classList.add('hidden');
+      $('pin').focus();
+    }
+    function hideLock() {
+      $('pin').value = '';
+      $('lock').classList.add('hidden');
+      $('status').classList.remove('hidden');
+      $('content').classList.remove('hidden');
+    }
+    $('lock').addEventListener('submit', (e) => {
+      e.preventDefault();
+      if ($('unlock').disabled) return;
+      const pin = $('pin').value.replace(/\s/g, '');
+      if (!/^\d{8}$/.test(pin)) { showLock('PIN má 8 číslic.'); return; }
+      $('lock-text').textContent = 'Ověřuji…';
+      $('unlock').disabled = true;
+      start(pin);
+    });
+
     // Krátké výpadky (třeba po probuzení mobilu) neohlašujeme, spojení se obnoví samo.
     const OFFLINE = 'Bez připojení. Rezervace teď nejde měnit a přehled nemusí být aktuální.';
-    let offlineTimer = setTimeout(showOffline, 5000, OFFLINE);
-    store.connect({
-      onData(list) { reservations = list; ready = true; renderSubmit(); refresh(); },
-      onOnline(value) {
-        online = value;
-        clearTimeout(offlineTimer);
-        if (online) showOffline('');
-        else offlineTimer = setTimeout(showOffline, 5000, OFFLINE);
-        renderSubmit();
-      },
-      onError(err) {
-        console.error(err);
-        clearTimeout(offlineTimer);
-        ready = false;
-        renderSubmit();
-        showOffline('Rezervace se nepodařilo načíst. Zkontroluj internet a obnov stránku.');
-      },
-    });
+    let offlineTimer;
+    function start(pin) {
+      if (!online) offlineTimer = setTimeout(showOffline, 5000, OFFLINE);
+      store.connect(pin, {
+        onData(list) {
+          if (!ready) { rememberPin(pin); hideLock(); }
+          reservations = list;
+          ready = true;
+          renderSubmit();
+          refresh();
+        },
+        onOnline(value) {
+          online = value;
+          clearTimeout(offlineTimer);
+          if (online) showOffline('');
+          else offlineTimer = setTimeout(showOffline, 5000, OFFLINE);
+          renderSubmit();
+        },
+        onError(err) {
+          console.error(err);
+          clearTimeout(offlineTimer);
+          ready = false;
+          renderSubmit();
+          if (/permission.denied/i.test(`${err.code} ${err.message}`)) {
+            showLock('Tenhle PIN nesedí.');
+            $('pin').select();
+          } else {
+            $('unlock').disabled = false;
+            showOffline('Rezervace se nepodařilo načíst. Zkontroluj internet a obnov stránku.');
+          }
+        },
+      });
+    }
+
+    if (savedPin()) start(savedPin());
+    else showLock('Zadej rodinný PIN. Na tomhle zařízení stačí jednou.');
 
     setInterval(refresh, 10_000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
