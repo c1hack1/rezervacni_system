@@ -140,6 +140,8 @@
         <div role="group" aria-labelledby="l-dur">
           <span id="l-dur" class="label">Délka v minutách</span>
           <div id="durations" class="grid grid-cols-4 gap-2"></div>
+          <input id="custom-duration" class="field mt-2 hidden" type="text" inputmode="numeric" maxlength="3"
+                 placeholder="Počet minut" aria-label="Vlastní počet minut" autocomplete="off">
         </div>
 
         <div>
@@ -223,8 +225,9 @@
     const COLORS = { 'Táta': '#5aa9ff', 'Máma': '#ff7ab8', 'Agi': '#b48cff', 'Matěj': '#2dd4cf' };
     const OTHER_COLOR = '#b4bfb9';
     const PEOPLE = Object.keys(COLORS);
-    const TAGS = ['Nohy', 'Vršek', 'Kardio', 'Protažení'];
+    const TAGS = ['Nohy', 'Vršek', 'Kardio', 'Válce'];
     const DURATIONS = [30, 45, 60, 90];
+    const CUSTOM_DURATION = [5, 300]; // nejmíň a nejvíc minut u vlastní délky
     const MIN = 60_000;
     const QUARTER = 15 * MIN;
     const CAL_HOURS = [6, 22]; // co kalendář ukazuje vždy, podle rezervací se rozšíří
@@ -320,7 +323,7 @@
 
     // ---------- Stav formuláře ----------
     // touched = uživatel si čas sám vybral, takže mu ho už neměníme.
-    const state = { name: '', custom: false, date: '', time: '', now: false, duration: 60, touched: false, askName: false };
+    const state = { name: '', custom: false, date: '', time: '', now: false, duration: 60, customDuration: false, touched: false, askName: false };
 
     // Nabídne nejbližší volnou čtvrthodinu.
     function setDefaultStart() {
@@ -359,6 +362,8 @@
 
     // Co brání rezervaci zvoleného času (prázdný text = nic).
     function timeProblem(r) {
+      const [min, max] = CUSTOM_DURATION;
+      if (!(r.duration >= min && r.duration <= max)) return `Napiš délku ${min} až ${max} minut.`;
       if (r.start < Date.now() - MIN) return 'Tenhle čas už byl, vyber pozdější.';
       if (dayKey(r.start) > dayOffset(365)) return 'Rezervovat jde nejvýš rok dopředu.';
       return clashText(overlapping(reservations, r));
@@ -420,7 +425,9 @@
       $('time').innerHTML = quarters.sort().map((t) => `<option ${t === shown ? 'selected' : ''}>${t}</option>`).join('');
       $('now').setAttribute('aria-pressed', state.now);
 
-      $('durations').innerHTML = DURATIONS.map((d) => chip('data-duration', d, d, state.duration === d)).join('');
+      $('durations').innerHTML = DURATIONS.map((d) => chip('data-duration', d, d, !state.customDuration && state.duration === d)).join('')
+        + chip('data-duration', '', 'Jiná délka', state.customDuration).replace('class="chip"', 'class="chip col-span-4"');
+      $('custom-duration').classList.toggle('hidden', !state.customDuration);
       renderTags();
       renderSummary();
     }
@@ -433,7 +440,7 @@
 
     function renderSummary() {
       const r = draft();
-      $('summary').textContent = `${dayLabel(dayKey(r.start))} ${range(r)}`;
+      $('summary').textContent = `${dayLabel(dayKey(r.start))} ${r.duration ? range(r) : hhmm(r.start)}`;
       const askName = state.askName && !r.name ? (state.custom ? 'Napiš jméno.' : 'Vyber, kdo jde cvičit.') : '';
       showProblem(askName || timeProblem(r));
     }
@@ -543,19 +550,20 @@
     function renderBoard() {
       const now = new Date();
       const month = dayKey(now).slice(0, 7);
-      const counts = new Map(PEOPLE.map((p) => [p, 0]));
+      const minutes = new Map(PEOPLE.map((p) => [p, 0]));
       reservations
         .filter((r) => r.start <= now.getTime() && dayKey(r.start).startsWith(month))
-        .forEach((r) => counts.set(r.name, (counts.get(r.name) ?? 0) + 1));
-      const rows = [...counts].sort((a, b) => b[1] - a[1]);
+        // Z běžícího tréninku se počítají jen už odcvičené minuty.
+        .forEach((r) => minutes.set(r.name, (minutes.get(r.name) ?? 0) + Math.min(r.duration, elapsed(r))));
+      const rows = [...minutes].sort((a, b) => b[1] - a[1]);
       const max = Math.max(1, rows[0][1]);
 
       $('month').textContent = now.toLocaleDateString('cs-CZ', { month: 'long' });
-      setHTML('board', rows.map(([name, count]) => `
-        <li class="grid grid-cols-[5rem_1fr_2rem] items-center gap-3">
+      setHTML('board', rows.map(([name, total]) => `
+        <li class="grid grid-cols-[5rem_1fr_5rem] items-center gap-3">
           <span class="font-semibold truncate">${esc(name)}</span>
-          <span class="h-3 rounded-full bg-field"><span class="block h-3 rounded-full bg-lime" style="width:${count / max * 100}%"></span></span>
-          <span class="font-display font-bold text-xl text-right">${count}</span>
+          <span class="h-3 rounded-full bg-field"><span class="block h-3 rounded-full bg-lime" style="width:${total / max * 100}%"></span></span>
+          <span class="font-display font-bold text-xl text-right whitespace-nowrap">${total.toLocaleString('cs-CZ')} min</span>
         </li>`).join(''));
     }
 
@@ -605,7 +613,10 @@
         if (state.now) setDefaultStart();
         else Object.assign(state, { now: true, touched: true, date: dayOffset(0) });
       } else if ('duration' in d) {
-        state.duration = +d.duration;
+        // Vlastní délka začne na té, která byla vybraná.
+        if (d.duration) state.duration = +d.duration;
+        else if (!state.customDuration) $('custom-duration').value = state.duration;
+        state.customDuration = !d.duration;
         state.touched = true;
       } else if ('tag' in d) {
         const parts = noteParts();
@@ -618,6 +629,7 @@
       renderForm();
       if (key) document.querySelector(`[data-${key}="${CSS.escape(d[key])}"]`)?.focus({ preventScroll: true });
       if (key === 'name' && state.custom) $('custom-name').focus();
+      if (key === 'duration' && state.customDuration) $('custom-duration').select();
     });
 
     $('date').addEventListener('change', (e) => {
@@ -631,6 +643,12 @@
     });
     $('custom-name').addEventListener('input', (e) => { state.name = cleanName(e.target.value); renderSummary(); });
     $('custom-name').addEventListener('change', rememberName);
+    $('custom-duration').addEventListener('input', (e) => {
+      const text = e.target.value.trim();
+      state.duration = /^\d+$/.test(text) ? +text : 0; // 0 = neplatná délka, ohlásí ji timeProblem
+      state.touched = true;
+      renderSummary();
+    });
     $('note').addEventListener('input', renderTags);
 
     $('form').addEventListener('submit', async (e) => {
@@ -732,7 +750,7 @@
       const running = canFinish(r);
       $('confirm-title').textContent = running ? 'Ukončit trénink?' : 'Zrušit rezervaci?';
       $('confirm-text').textContent = `${dayLabel(dayKey(r.start))}: ${describe(r)}.`
-        + (running ? ' Ukončením se posilovna uvolní a trénink se započítá do žebříčku.' : '');
+        + (running ? ' Ukončením se posilovna uvolní a odcvičené minuty se započítají do žebříčku.' : '');
       $('confirm-finish').classList.toggle('hidden', !running);
       $('confirm-yes').textContent = running ? 'Zrušit bez započítání' : 'Zrušit rezervaci';
       ['bg-field', 'text-busy'].forEach((c) => $('confirm-yes').classList.toggle(c, running));
