@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c0f0d">
+  <meta name="robots" content="noindex">
+  <title>Posilovna</title>
+
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏋️</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap">
+
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            ink: '#0c0f0d',
+            card: '#161b18',
+            field: '#212824',
+            line: '#2f3833',
+            muted: '#9aa8a0',
+            lime: '#b9f33a',
+            busy: '#ff9447',
+          },
+          fontFamily: {
+            sans: ['Barlow', 'system-ui', 'sans-serif'],
+            display: ['"Barlow Condensed"', 'Barlow', 'system-ui', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+  <style type="text/tailwindcss">
+    @layer base {
+      html { color-scheme: dark; }
+      body { @apply bg-ink text-white font-sans antialiased; }
+      button, select, input { touch-action: manipulation; }
+      :focus-visible { @apply outline outline-2 outline-offset-2 outline-lime; }
+    }
+    @layer components {
+      .panel { @apply bg-card rounded-2xl p-4 sm:p-6; }
+      .heading { @apply font-display font-bold text-2xl; }
+      .label { @apply block text-muted font-medium mb-2; }
+      .chip {
+        @apply min-h-[48px] px-3 rounded-xl bg-field font-semibold
+               hover:bg-line active:bg-line;
+      }
+      .chip[aria-pressed="true"] { @apply bg-lime text-ink; }
+      .field {
+        @apply w-full min-w-0 h-12 px-3 rounded-xl bg-field text-white text-base
+               border border-transparent placeholder:text-muted;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <main class="max-w-5xl mx-auto px-4 pt-5 pb-12 space-y-4">
+    <h1 class="font-display font-bold text-xl">Posilovna</h1>
+
+    <p id="offline" role="alert" class="hidden rounded-xl bg-field text-busy font-medium px-4 py-3"></p>
+
+    <!-- Stav posilovny -->
+    <section id="status" class="rounded-2xl p-5 sm:p-7 text-ink bg-card">
+      <p class="font-display font-bold text-4xl sm:text-5xl text-muted">Načítám…</p>
+    </section>
+
+    <div class="grid gap-4 md:grid-cols-2 md:items-start">
+
+      <!-- Nová rezervace -->
+      <form id="form" class="panel space-y-6" novalidate>
+        <h2 class="heading">Nová rezervace</h2>
+
+        <div role="group" aria-labelledby="l-name">
+          <span id="l-name" class="label">Kdo</span>
+          <div id="names" class="grid grid-cols-3 gap-2"></div>
+          <input id="custom-name" class="field mt-2 hidden" type="text" maxlength="20"
+                 placeholder="Napiš jméno" aria-label="Vlastní jméno" autocomplete="off">
+        </div>
+
+        <div role="group" aria-labelledby="l-date">
+          <span id="l-date" class="label">Den</span>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" class="chip" data-day="0">Dnes</button>
+            <button type="button" class="chip" data-day="1">Zítra</button>
+          </div>
+          <input id="date" class="field mt-2" type="date" aria-label="Jiné datum">
+        </div>
+
+        <div role="group" aria-labelledby="l-time">
+          <span id="l-time" class="label">Začátek</span>
+          <div class="grid grid-cols-[3.5rem_1fr_3.5rem] gap-2">
+            <button type="button" class="chip text-2xl" data-step="-15" aria-label="O 15 minut dřív">−</button>
+            <select id="time" class="field text-center font-display font-bold text-2xl" aria-label="Čas začátku"></select>
+            <button type="button" class="chip text-2xl" data-step="15" aria-label="O 15 minut později">+</button>
+          </div>
+          <button type="button" id="now" class="chip w-full mt-2">Začít hned</button>
+        </div>
+
+        <div role="group" aria-labelledby="l-dur">
+          <span id="l-dur" class="label">Délka v minutách</span>
+          <div id="durations" class="grid grid-cols-4 gap-2"></div>
+        </div>
+
+        <div>
+          <label for="note" class="label">Poznámka (nepovinná)</label>
+          <div id="tags" class="grid grid-cols-2 gap-2 mb-2"></div>
+          <input id="note" class="field" type="text" maxlength="60"
+                 placeholder="Třeba s kým jdeš" autocomplete="off">
+        </div>
+
+        <div>
+          <div class="text-center mb-3">
+            <p id="summary" class="text-muted"></p>
+            <p id="problem" role="alert" class="text-busy font-medium break-words"></p>
+          </div>
+          <button type="submit" id="submit" disabled
+                  class="w-full min-h-[56px] rounded-xl bg-lime text-ink font-semibold text-lg
+                         transition hover:brightness-110 active:brightness-90 disabled:opacity-50">
+            Rezervovat
+          </button>
+        </div>
+      </form>
+
+      <div class="space-y-4">
+        <!-- Nadcházející rezervace -->
+        <section class="panel">
+          <h2 class="heading mb-4">Rezervace</h2>
+          <div id="list" class="space-y-5"><p class="text-muted">Načítám…</p></div>
+        </section>
+
+        <!-- Žebříček -->
+        <section class="panel">
+          <h2 class="heading mb-4">🏆 Žebříček <span id="month" class="text-muted"></span></h2>
+          <ol id="board" class="space-y-3"></ol>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- Potvrzení zrušení -->
+  <dialog id="confirm" aria-labelledby="confirm-title"
+          class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl bg-card text-white p-5 backdrop:bg-black/70">
+    <h2 id="confirm-title" class="heading">Zrušit rezervaci?</h2>
+    <p id="confirm-text" class="mt-2 mb-5 break-words"></p>
+    <form method="dialog" class="grid gap-2">
+      <button value="finish" id="confirm-finish" class="min-h-[52px] rounded-xl bg-lime text-ink font-semibold">Ukončit trénink</button>
+      <button value="yes" id="confirm-yes" class="min-h-[52px] rounded-xl font-semibold"></button>
+      <button value="no" class="chip" autofocus>Nechat být</button>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status"
+       class="fixed inset-x-4 bottom-6 mx-auto max-w-sm rounded-xl bg-white text-ink font-medium
+              text-center px-4 py-3 opacity-0 pointer-events-none transition-opacity"></div>
+
+  <script>
+    // ---------- Nastavení ----------
+    const PEOPLE = ['Táta', 'Máma', 'Agi', 'Matěj'];
+    const TAGS = ['Nohy', 'Vršek', 'Kardio', 'Protažení'];
+    const DURATIONS = [30, 45, 60, 90];
+    const MIN = 60_000;
+    const QUARTER = 15 * MIN;
+
+    // ---------- Pomocné funkce ----------
+    const $ = (id) => document.getElementById(id);
+    const pad = (n) => String(n).padStart(2, '0');
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const hhmm = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+    const dayKey = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+    const dayOffset = (n) => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + n); return dayKey(d); };
+    const endOf = (r) => r.start + r.duration * MIN;
+
+    const range = (r) => `${hhmm(r.start)}–${hhmm(endOf(r))}`;
+    const describe = (r) => `${r.name} ${range(r)}${r.note ? ` (${r.note})` : ''}`;
+    const elapsed = (r) => Math.floor((Date.now() - r.start) / MIN);
+    // Ukončit jde trénink, který běží aspoň minutu. Dřív se dá jen zrušit.
+    const canFinish = (r) => elapsed(r) >= 1 && Date.now() < endOf(r);
+    // Navazující tréninky (konec = začátek dalšího) se nepřekrývají.
+    const overlapping = (list, r) => list.filter((x) => x.start < endOf(r) && r.start < endOf(x));
+
+    // Přepíše obsah jen při změně, ať pravidelné překreslení neruší klikání a fokus.
+    const lastHTML = new Map();
+    function setHTML(id, html) {
+      if (lastHTML.get(id) === html) return;
+      lastHTML.set(id, html);
+      $(id).innerHTML = html;
+    }
+
+    function dayLabel(key) {
+      if (key === dayOffset(0)) return 'Dnes';
+      if (key === dayOffset(1)) return 'Zítra';
+      const text = new Date(`${key}T12:00`).toLocaleDateString('cs-CZ', { weekday: 'long', day: 'numeric', month: 'numeric' });
+      return text[0].toUpperCase() + text.slice(1);
+    }
+
+    let toastTimer;
+    function toast(text) {
+      $('toast').textContent = text;
+      $('toast').classList.remove('opacity-0');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => $('toast').classList.add('opacity-0'), 3000);
+    }
+
+    // ---------- Úložiště (Firebase Realtime Database) ----------
+    // Tahle konfigurace není tajná, přístup hlídají pravidla databáze.
+    const firebaseConfig = {
+      apiKey: 'AIzaSyAtFwASkSBFXaS4__xdVOVHSuCj_ktKSu0',
+      authDomain: 'posilovna-42126.firebaseapp.com',
+      databaseURL: 'https://posilovna-42126-default-rtdb.europe-west1.firebasedatabase.app',
+      projectId: 'posilovna-42126',
+      storageBucket: 'posilovna-42126.firebasestorage.app',
+      messagingSenderId: '20896909268',
+      appId: '1:20896909268:web:a116c413fe836ee1dbf841',
+    };
+    const SDK = 'https://www.gstatic.com/firebasejs/13.5.1';
+    const toList = (value) => Object.entries(value ?? {}).map(([id, r]) => ({ note: '', ...r, id }));
+
+    const store = {
+      async connect({ onData, onOnline, onError }) {
+        try {
+          const [{ initializeApp }, fb] = await Promise.all([
+            import(`${SDK}/firebase-app.js`), import(`${SDK}/firebase-database.js`),
+          ]);
+          this.fb = fb;
+          this.db = fb.getDatabase(initializeApp(firebaseConfig));
+          this.all = fb.ref(this.db, 'rezervace');
+          fb.onValue(fb.ref(this.db, '.info/connected'), (snap) => onOnline(snap.val() === true));
+          fb.onValue(this.all, (snap) => onData(toList(snap.val())), onError);
+        } catch (err) { onError(err); }
+      },
+      // Vrátí kolidující rezervace; prázdné pole znamená, že je uloženo.
+      // Transakce: když dva lidé kliknou naráz, server pustí jen prvního.
+      async add(r) {
+        const id = this.fb.push(this.all).key;
+        let clash = [];
+        await this.fb.runTransaction(this.all, (value) => {
+          clash = overlapping(toList(value), r);
+          return clash.length ? undefined : { ...value, [id]: r };
+        }, { applyLocally: false });
+        return clash;
+      },
+      setDuration(id, duration) { return this.fb.update(this.fb.child(this.all, id), { duration }); },
+      remove(id) { return this.fb.remove(this.fb.child(this.all, id)); },
+    };
+    let reservations = [];
+    let ready = false;   // dorazila první data
+    let online = false;  // spojení s databází
+    let saving = false;
+
+    // ---------- Stav formuláře ----------
+    // touched = uživatel si čas sám vybral, takže mu ho už neměníme.
+    const state = { name: '', custom: false, date: '', time: '', now: false, duration: 60, touched: false, askName: false };
+
+    // Nabídne nejbližší volnou čtvrthodinu.
+    function setDefaultStart() {
+      let start = Math.ceil(Date.now() / QUARTER) * QUARTER, clash;
+      while ((clash = overlapping(reservations, { start, duration: state.duration })).length) {
+        start = Math.ceil(Math.max(...clash.map(endOf)) / QUARTER) * QUARTER;
+      }
+      state.date = dayKey(start);
+      state.time = hhmm(start);
+      state.now = false;
+      state.touched = false;
+    }
+
+    // Jméno napsané ručně sjednotí s už známým („matěj“ → „Matěj“), ať sedí žebříček.
+    function cleanName(raw) {
+      const name = raw.trim().replace(/\s+/g, ' ');
+      const same = (n) => n.toLocaleLowerCase('cs') === name.toLocaleLowerCase('cs');
+      return PEOPLE.find(same) ?? reservations.find((r) => same(r.name))?.name ?? name;
+    }
+
+    const NAME_KEY = 'posilovna.jmeno';
+    function rememberName() {
+      try { if (state.name) localStorage.setItem(NAME_KEY, state.name); } catch {}
+    }
+    function restoreName() {
+      let name = '';
+      try { name = localStorage.getItem(NAME_KEY) ?? ''; } catch {}
+      state.name = name;
+      state.custom = !!name && !PEOPLE.includes(name);
+      if (state.custom) $('custom-name').value = name;
+    }
+
+    const draft = () => ({
+      name: state.name, start: startMs(), duration: state.duration, note: noteParts().join(', '),
+    });
+
+    // Co brání rezervaci zvoleného času (prázdný text = nic).
+    function timeProblem(r) {
+      if (r.start < Date.now() - MIN) return 'Tenhle čas už byl, vyber pozdější.';
+      if (dayKey(r.start) > dayOffset(365)) return 'Rezervovat jde nejvýš rok dopředu.';
+      return clashText(overlapping(reservations, r));
+    }
+    const clashText = (clash) => clash.length ? `Obsazeno: ${clash.map(describe).join(', ')}` : '';
+
+    const startMs = () => state.now ? Math.floor(Date.now() / MIN) * MIN : new Date(`${state.date}T${state.time}`).getTime();
+    const noteParts = () => $('note').value.split(',').map((s) => s.trim()).filter(Boolean);
+
+    // ---------- Vykreslení ----------
+    function renderStatus() {
+      const now = Date.now();
+      const current = reservations.find((r) => r.start <= now && now < endOf(r));
+      const next = reservations.filter((r) => r.start > now).sort((a, b) => a.start - b.start)[0];
+      const nextText = next
+        ? `Další: ${esc(next.name)}, ${dayLabel(dayKey(next.start)).toLowerCase()} v ${hhmm(next.start)}`
+        : 'Žádná další rezervace';
+
+      const box = $('status');
+      box.classList.remove('bg-card');
+      box.classList.toggle('bg-busy', !!current);
+      box.classList.toggle('bg-lime', !current);
+
+      if (!current) {
+        setHTML('status', `
+          <p class="font-display font-bold text-4xl sm:text-5xl">Posilovna je volná</p>
+          <p class="mt-2 font-medium">${nextText}</p>`);
+        return;
+      }
+      const done = Math.round((now - current.start) / (endOf(current) - current.start) * 100);
+      setHTML('status', `
+        <p class="font-display font-bold text-4xl sm:text-5xl break-words">Právě cvičí ${esc(current.name)}</p>
+        <p class="mt-1 text-lg font-semibold break-words">do ${hhmm(endOf(current))}${current.note ? ` (${esc(current.note)})` : ''}</p>
+        <div class="mt-4 h-2 rounded-full bg-ink/20"><div class="h-2 rounded-full bg-ink" style="width:${done}%"></div></div>
+        <p class="mt-3 font-medium">${nextText}</p>`);
+    }
+
+    function renderForm() {
+      const chip = (attr, value, label, on) =>
+        `<button type="button" class="chip" ${attr}="${esc(value)}" aria-pressed="${on}">${esc(label)}</button>`;
+
+      $('names').innerHTML =
+        PEOPLE.map((n) => chip('data-name', n, n, !state.custom && state.name === n)).join('') +
+        chip('data-name', '', 'Někdo jiný', state.custom).replace('class="chip"', 'class="chip col-span-2"');
+      $('custom-name').classList.toggle('hidden', !state.custom);
+
+      document.querySelectorAll('[data-day]').forEach((b) =>
+        b.setAttribute('aria-pressed', state.date === dayOffset(+b.dataset.day)));
+      $('date').min = dayOffset(0);
+      $('date').max = dayOffset(365);
+      $('date').value = state.date;
+      const otherDay = ![dayOffset(0), dayOffset(1)].includes(state.date);
+      $('date').classList.toggle('border-lime', otherDay);
+      $('date').classList.toggle('border-transparent', !otherDay);
+
+      const quarters = Array.from({ length: 96 }, (_, i) => `${pad(Math.floor(i / 4))}:${pad(i % 4 * 15)}`);
+      const shown = state.now ? hhmm(startMs()) : state.time;
+      if (!quarters.includes(shown)) quarters.push(shown);
+      $('time').innerHTML = quarters.sort().map((t) => `<option ${t === shown ? 'selected' : ''}>${t}</option>`).join('');
+      $('now').setAttribute('aria-pressed', state.now);
+
+      $('durations').innerHTML = DURATIONS.map((d) => chip('data-duration', d, d, state.duration === d)).join('');
+      renderTags();
+      renderSummary();
+    }
+
+    function renderTags() {
+      const parts = noteParts();
+      $('tags').innerHTML = TAGS.map((t) =>
+        `<button type="button" class="chip" data-tag="${t}" aria-pressed="${parts.includes(t)}">${t}</button>`).join('');
+    }
+
+    function renderSummary() {
+      const r = draft();
+      $('summary').textContent = `${dayLabel(dayKey(r.start))} ${range(r)}`;
+      const askName = state.askName && !r.name ? (state.custom ? 'Napiš jméno.' : 'Vyber, kdo jde cvičit.') : '';
+      showProblem(askName || timeProblem(r));
+    }
+
+    function showProblem(text) {
+      if ($('problem').textContent !== text) $('problem').textContent = text;
+    }
+
+    function renderList() {
+      const upcoming = reservations.filter((r) => endOf(r) > Date.now()).sort((a, b) => a.start - b.start);
+      if (!upcoming.length) {
+        setHTML('list', '<p class="text-muted">Zatím tu nic není. Vyber si čas a rezervuj.</p>');
+        return;
+      }
+      const days = {};
+      upcoming.forEach((r) => (days[dayKey(r.start)] ??= []).push(r));
+      setHTML('list', Object.entries(days).map(([key, items]) => `
+        <div>
+          <h3 class="text-muted font-medium mb-1">${dayLabel(key)}</h3>
+          <ul class="divide-y divide-line">
+            ${items.map((r) => `
+              <li class="flex items-center gap-3 py-2">
+                <span class="font-display font-bold text-xl whitespace-nowrap w-28 shrink-0">${range(r)}</span>
+                <span class="flex-1 min-w-0 break-words">
+                  <span class="font-semibold">${esc(r.name)}</span>
+                  ${r.note ? `<span class="block text-muted">${esc(r.note)}</span>` : ''}
+                </span>
+                <button type="button" data-cancel="${esc(r.id)}" aria-label="${canFinish(r) ? 'Ukončit trénink' : 'Zrušit rezervaci'}: ${esc(r.name)}, ${hhmm(r.start)}"
+                        class="min-h-[48px] px-3 -mr-3 rounded-xl text-muted font-medium hover:text-white">${canFinish(r) ? 'Ukončit' : 'Zrušit'}</button>
+              </li>`).join('')}
+          </ul>
+        </div>`).join(''));
+    }
+
+    function renderBoard() {
+      const now = new Date();
+      const month = dayKey(now).slice(0, 7);
+      const counts = new Map(PEOPLE.map((p) => [p, 0]));
+      reservations
+        .filter((r) => r.start <= now.getTime() && dayKey(r.start).startsWith(month))
+        .forEach((r) => counts.set(r.name, (counts.get(r.name) ?? 0) + 1));
+      const rows = [...counts].sort((a, b) => b[1] - a[1]);
+      const max = Math.max(1, rows[0][1]);
+
+      $('month').textContent = now.toLocaleDateString('cs-CZ', { month: 'long' });
+      setHTML('board', rows.map(([name, count]) => `
+        <li class="grid grid-cols-[5rem_1fr_2rem] items-center gap-3">
+          <span class="font-semibold truncate">${esc(name)}</span>
+          <span class="h-3 rounded-full bg-field"><span class="block h-3 rounded-full bg-lime" style="width:${count / max * 100}%"></span></span>
+          <span class="font-display font-bold text-xl text-right">${count}</span>
+        </li>`).join(''));
+    }
+
+    function renderSubmit() { $('submit').disabled = !ready || !online || saving; }
+
+    function showOffline(text) {
+      $('offline').textContent = text;
+      $('offline').classList.toggle('hidden', !text);
+    }
+
+    // Volá se při změně dat i pravidelně kvůli běžícímu času.
+    function refresh() {
+      if (!ready) return;
+      renderStatus();
+      renderList();
+      renderBoard();
+      if (!state.touched && timeProblem(draft())) { setDefaultStart(); renderForm(); }
+      else if (state.now) renderForm();
+      else renderSummary();
+    }
+
+    // ---------- Ovládání ----------
+    $('form').addEventListener('click', (e) => {
+      const b = e.target.closest('button[type="button"]');
+      if (!b) return;
+      const d = b.dataset;
+
+      if ('name' in d) {
+        state.custom = d.name === '';
+        state.name = d.name || cleanName($('custom-name').value);
+        rememberName();
+      } else if ('day' in d) {
+        state.date = dayOffset(+d.day);
+        state.now = false;
+        state.touched = true;
+      } else if ('step' in d) {
+        // Zarovná na čtvrthodinu a posune; přes půlnoc se změní i den.
+        const step = +d.step * MIN, q = QUARTER, t = startMs();
+        const moved = new Date(step > 0 ? Math.floor(t / q) * q + step : Math.ceil(t / q) * q + step);
+        if (step < 0 && moved < Date.now() - MIN) return;
+        state.now = false;
+        state.touched = true;
+        state.date = dayKey(moved);
+        state.time = hhmm(moved);
+      } else if (b.id === 'now') {
+        if (state.now) setDefaultStart();
+        else Object.assign(state, { now: true, touched: true, date: dayOffset(0) });
+      } else if ('duration' in d) {
+        state.duration = +d.duration;
+        state.touched = true;
+      } else if ('tag' in d) {
+        const parts = noteParts();
+        const next = parts.includes(d.tag) ? parts.filter((p) => p !== d.tag) : [d.tag, ...parts];
+        if (next.join(', ').length <= 60) $('note').value = next.join(', ');
+      }
+
+      // Překreslení nahradí tlačítka, tak vrátíme fokus na to stejné.
+      const key = ['name', 'duration', 'tag'].find((k) => k in d);
+      renderForm();
+      if (key) document.querySelector(`[data-${key}="${CSS.escape(d[key])}"]`)?.focus({ preventScroll: true });
+      if (key === 'name' && state.custom) $('custom-name').focus();
+    });
+
+    $('date').addEventListener('change', (e) => {
+      if (e.target.value) { state.date = e.target.value; state.now = false; state.touched = true; }
+      renderForm();
+    });
+    $('time').addEventListener('change', (e) => {
+      if (state.now) state.date = dayOffset(0);
+      Object.assign(state, { time: e.target.value, now: false, touched: true });
+      renderForm();
+    });
+    $('custom-name').addEventListener('input', (e) => { state.name = cleanName(e.target.value); renderSummary(); });
+    $('custom-name').addEventListener('change', rememberName);
+    $('note').addEventListener('input', renderTags);
+
+    $('form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if ($('submit').disabled) return;
+      const r = draft();
+      if (!r.name) {
+        state.askName = true;
+        renderSummary();
+        (state.custom ? $('custom-name') : document.querySelector('[data-name]')).focus();
+        return;
+      }
+      const problem = timeProblem(r);
+      if (problem) { showProblem(problem); return; }
+
+      saving = true;
+      renderSubmit();
+      try {
+        const clash = await store.add(r);
+        if (clash.length) { showProblem(clashText(clash)); return; }
+        rememberName();
+        $('note').value = '';
+        setDefaultStart();
+        renderForm();
+        toast(`Zarezervováno: ${dayLabel(dayKey(r.start)).toLowerCase()} ${range(r)}`);
+      } catch (err) {
+        console.error(err);
+        showProblem('Uložení se nepovedlo, zkus to znovu.');
+      } finally {
+        saving = false;
+        renderSubmit();
+      }
+    });
+
+    let confirmed = null; // rezervace, na kterou se okno ptá
+    $('list').addEventListener('click', (e) => {
+      const r = reservations.find((x) => x.id === e.target.closest('[data-cancel]')?.dataset.cancel);
+      if (!r) return;
+      confirmed = r;
+      const running = canFinish(r);
+      $('confirm-title').textContent = running ? 'Ukončit trénink?' : 'Zrušit rezervaci?';
+      $('confirm-text').textContent = `${dayLabel(dayKey(r.start))}: ${describe(r)}.`
+        + (running ? ' Ukončením se posilovna uvolní a trénink se započítá do žebříčku.' : '');
+      $('confirm-finish').classList.toggle('hidden', !running);
+      $('confirm-yes').textContent = running ? 'Zrušit bez započítání' : 'Zrušit rezervaci';
+      ['bg-field', 'text-busy'].forEach((c) => $('confirm-yes').classList.toggle(c, running));
+      ['bg-busy', 'text-ink'].forEach((c) => $('confirm-yes').classList.toggle(c, !running));
+      $('confirm').showModal();
+    });
+    $('confirm').addEventListener('click', async (e) => {
+      if (e.target === $('confirm')) { $('confirm').close(); return; } // klik mimo okno
+      const r = confirmed, answer = e.target.closest('button')?.value;
+      if (['finish', 'yes'].includes(answer) && !online) { toast('Bez připojení to nejde, zkus to za chvíli'); return; }
+      try {
+        if (answer === 'finish') {
+          // min: okno mohlo zůstat otevřené i po konci tréninku, ten se nesmí prodloužit.
+          await store.setDuration(r.id, Math.min(r.duration, elapsed(r)));
+          toast('Trénink je ukončený');
+        } else if (answer === 'yes') {
+          await store.remove(r.id);
+          toast('Rezervace je zrušená');
+        }
+      } catch (err) {
+        console.error(err);
+        toast('Nepovedlo se to, zkus to znovu');
+      }
+    });
+
+    // ---------- Start ----------
+    restoreName();
+    setDefaultStart();
+    renderForm();
+
+    // Krátké výpadky (třeba po probuzení mobilu) neohlašujeme, spojení se obnoví samo.
+    const OFFLINE = 'Bez připojení. Rezervace teď nejde měnit a přehled nemusí být aktuální.';
+    let offlineTimer = setTimeout(showOffline, 5000, OFFLINE);
+    store.connect({
+      onData(list) { reservations = list; ready = true; renderSubmit(); refresh(); },
+      onOnline(value) {
+        online = value;
+        clearTimeout(offlineTimer);
+        if (online) showOffline('');
+        else offlineTimer = setTimeout(showOffline, 5000, OFFLINE);
+        renderSubmit();
+      },
+      onError(err) {
+        console.error(err);
+        clearTimeout(offlineTimer);
+        ready = false;
+        renderSubmit();
+        showOffline('Rezervace se nepodařilo načíst. Zkontroluj internet a obnov stránku.');
+      },
+    });
+
+    setInterval(refresh, 10_000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  </script>
+</body>
+</html>
