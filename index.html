@@ -64,6 +64,10 @@
         @apply w-full min-w-0 h-12 px-3 rounded-xl bg-field text-white text-base
                border border-transparent placeholder:text-muted;
       }
+      /* Kalendář: --hour je výška jedné hodiny, podle ní se počítá i poloha rezervací. */
+      .cal { --hour: 26px; @apply grid grid-cols-[1.5rem_repeat(7,minmax(0,1fr))]; }
+      .cal-hours { background: repeating-linear-gradient(theme('colors.line') 0 1px, transparent 1px var(--hour)); }
+      @media (min-width: 768px) { .cal { --hour: 32px; } }
     }
   </style>
 </head>
@@ -91,6 +95,17 @@
     </section>
 
     <div id="content" class="grid gap-4 md:grid-cols-2 md:items-start">
+
+      <!-- Kalendář: tento a příští týden -->
+      <section id="calendar" class="panel md:col-span-2">
+        <h2 class="heading">Kalendář <span id="cal-range" class="text-muted"></span></h2>
+        <div class="grid grid-cols-2 gap-2 mt-4 mb-3">
+          <button type="button" class="chip" data-week="0" aria-pressed="true">Tento týden</button>
+          <button type="button" class="chip" data-week="1" aria-pressed="false">Příští týden</button>
+        </div>
+        <div id="cal-grid"><p class="text-muted">Načítám…</p></div>
+        <ul id="cal-legend" class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted"></ul>
+      </section>
 
       <!-- Nová rezervace -->
       <form id="form" class="panel space-y-6" novalidate>
@@ -178,6 +193,18 @@
     </form>
   </dialog>
 
+  <!-- Detail rezervace z kalendáře -->
+  <dialog id="detail" aria-labelledby="detail-name"
+          class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl bg-card text-white p-5 backdrop:bg-black/70">
+    <h2 id="detail-name" class="heading break-words"></h2>
+    <p id="detail-time" class="mt-2 font-medium"></p>
+    <p id="detail-note" class="mt-1 text-muted break-words"></p>
+    <form method="dialog" class="mt-5 grid gap-2">
+      <button value="cancel" id="detail-cancel" class="chip text-busy"></button>
+      <button value="close" class="chip" autofocus>Zavřít</button>
+    </form>
+  </dialog>
+
   <!-- Návod na ikonu tam, kde ji prohlížeč neumí přidat sám -->
   <dialog id="install-help" aria-labelledby="install-title"
           class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl bg-card text-white p-5 backdrop:bg-black/70">
@@ -193,11 +220,14 @@
 
   <script>
     // ---------- Nastavení ----------
-    const PEOPLE = ['Táta', 'Máma', 'Agi', 'Matěj'];
+    const COLORS = { 'Táta': '#5aa9ff', 'Máma': '#ff7ab8', 'Agi': '#b48cff', 'Matěj': '#2dd4cf' };
+    const OTHER_COLOR = '#b4bfb9';
+    const PEOPLE = Object.keys(COLORS);
     const TAGS = ['Nohy', 'Vršek', 'Kardio', 'Protažení'];
     const DURATIONS = [30, 45, 60, 90];
     const MIN = 60_000;
     const QUARTER = 15 * MIN;
+    const CAL_HOURS = [6, 22]; // co kalendář ukazuje vždy, podle rezervací se rozšíří
 
     // ---------- Pomocné funkce ----------
     const $ = (id) => document.getElementById(id);
@@ -438,6 +468,78 @@
         </div>`).join(''));
     }
 
+    // ---------- Kalendář ----------
+    let calWeek = 0; // 0 = tento týden, 1 = příští
+    const WEEKDAYS = ['Po', 'Út', 'St', 'Čt', 'Pá', 'So', 'Ne'];
+    const colorOf = (name) => COLORS[name] ?? OTHER_COLOR;
+    const clock = (ms) => { const d = new Date(ms); return d.getHours() + d.getMinutes() / 60; };
+    const calTop = (hours) => `calc(var(--hour) * ${+hours.toFixed(3)})`;
+
+    // Část rezervace, která spadá do daného dne. Trénink přes půlnoc je ve dvou dnech.
+    function dayPart(r, key) {
+      const first = dayKey(r.start), last = dayKey(endOf(r));
+      if (key < first || key > last) return null;
+      const from = key === first ? clock(r.start) : 0;
+      const to = key === last ? clock(endOf(r)) : 24;
+      return to > from ? { r, from, to } : null;
+    }
+
+    function renderCalendar() {
+      const now = Date.now(), today = dayOffset(0);
+      const monday = calWeek * 7 - (new Date().getDay() + 6) % 7;
+      const days = WEEKDAYS.map((label, i) => {
+        const key = dayOffset(monday + i);
+        return { label, key, parts: reservations.map((r) => dayPart(r, key)).filter(Boolean).sort((a, b) => a.from - b.from) };
+      });
+      const parts = days.flatMap((d) => d.parts);
+      const from = Math.floor(Math.min(CAL_HOURS[0], ...parts.map((p) => p.from)));
+      const to = Math.ceil(Math.max(CAL_HOURS[1], ...parts.map((p) => p.to)));
+
+      const shortDate = (key) => `${+key.slice(8)}. ${+key.slice(5, 7)}.`;
+      $('cal-range').textContent = `${shortDate(days[0].key)} – ${shortDate(days[6].key)}`;
+      document.querySelectorAll('[data-week]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.week === calWeek));
+
+      const head = days.map(({ label, key }) => `
+        <button type="button" data-cal-day="${key}" ${key < today ? 'disabled' : ''} aria-label="Vybrat den: ${dayLabel(key)}"
+                class="min-h-[48px] mb-1 rounded-lg text-sm leading-tight ${key === today ? 'bg-white text-ink' : key < today ? 'text-muted opacity-60' : 'text-muted'}">
+          ${label}<span class="block font-display font-bold text-lg leading-none">${+key.slice(8)}</span>
+        </button>`).join('');
+
+      const hours = Array.from({ length: to - from }, (_, i) => from + i).filter((h) => h % 2 === 0).map((h) =>
+        `<span class="absolute left-0 text-xs leading-none text-muted" style="top:${calTop(h - from)}">${h}</span>`).join('');
+
+      const block = ({ r, from: a, to: b }, key) => `
+        <button type="button" data-detail="${esc(r.id)}" aria-label="${esc(`${r.name}, ${dayLabel(key)} ${range(r)}`)}"
+                class="absolute inset-x-px overflow-hidden rounded text-left font-semibold ${endOf(r) <= now ? 'text-white' : 'text-ink'}"
+                style="top:${calTop(a - from)};height:max(4px, ${calTop(b - a)} - 1px);background:${colorOf(r.name)}${endOf(r) <= now ? '59' : ''}">
+          ${b - a >= 0.5 ? `<span class="absolute inset-x-0.5 top-0 overflow-hidden whitespace-nowrap text-[11px] leading-[13px] md:inset-x-1.5 md:text-[13px] md:leading-[15px]">${esc(r.name)}<span class="hidden md:inline font-medium"> ${range(r)}</span></span>` : ''}
+        </button>`;
+
+      const columns = days.map(({ key, parts: list }) => `
+        <div data-cal-col="${key}" class="cal-hours relative border-l border-line ${key < today ? '' : 'cursor-pointer'}">
+          ${key === today ? `<div id="cal-now" class="absolute inset-x-0 h-0.5 bg-white pointer-events-none">
+            <span class="absolute z-10 -left-1 -top-[3px] w-2 h-2 rounded-full bg-white"></span></div>` : ''}
+          ${list.map((p) => block(p, key)).join('')}
+        </div>`).join('');
+
+      setHTML('cal-grid', `
+        <div class="cal"><span></span>${head}</div>
+        <div class="cal" id="cal-body" data-from="${from}" data-to="${to}">
+          <div class="relative" style="height:${calTop(to - from)}">${hours}</div>${columns}
+        </div>`);
+
+      // Čára „teď“ se posouvá zvlášť, ať se kvůli ní nepřekresluje celý kalendář.
+      const line = $('cal-now');
+      if (line) {
+        line.style.top = calTop(clock(now) - from);
+        line.classList.toggle('hidden', clock(now) < from || clock(now) > to);
+      }
+
+      const others = parts.some((p) => !COLORS[p.r.name]);
+      setHTML('cal-legend', [...PEOPLE, ...(others ? ['Ostatní'] : [])].map((name) => `
+        <li class="flex items-center gap-1.5"><span class="w-3 h-3 rounded" style="background:${colorOf(name)}"></span>${name}</li>`).join(''));
+    }
+
     function renderBoard() {
       const now = new Date();
       const month = dayKey(now).slice(0, 7);
@@ -468,6 +570,7 @@
     function refresh() {
       if (!ready) return;
       renderStatus();
+      renderCalendar();
       renderList();
       renderBoard();
       if (!state.touched && timeProblem(draft())) { setDefaultStart(); renderForm(); }
@@ -562,10 +665,69 @@
       }
     });
 
+    // Předvyplní formulář podle kalendáře a posune na něj stránku.
+    function pickStart(date, time) {
+      Object.assign(state, { date, time, now: false, touched: true });
+      renderForm();
+      const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      $('form').scrollIntoView({ behavior: calm ? 'auto' : 'smooth' });
+      toast(`Vybráno: ${dayLabel(date).toLowerCase()} v ${time}`);
+    }
+
+    // V hodině, na kterou se kleplo, najde první volnou čtvrthodinu.
+    function pickHour(key, hour) {
+      const from = new Date(`${key}T${pad(hour)}:00`).getTime();
+      const free = [0, 1, 2, 3].map((i) => from + i * QUARTER).find((start) =>
+        start >= Date.now() && !reservations.some((r) => r.start <= start && start < endOf(r)));
+      if (free) pickStart(key, hhmm(free));
+      else toast('V tuhle hodinu už začít nejde, zkus jinou');
+    }
+
+    let detailed = null; // rezervace otevřená v detailu
+    function showDetail(r) {
+      detailed = r;
+      $('detail-name').textContent = r.name;
+      $('detail-time').textContent = `${dayLabel(dayKey(r.start))} ${range(r)} (${r.duration} min)`;
+      $('detail-note').textContent = r.note;
+      $('detail-cancel').textContent = canFinish(r) ? 'Ukončit nebo zrušit' : 'Zrušit rezervaci';
+      $('detail-cancel').classList.toggle('hidden', endOf(r) <= Date.now());
+      $('detail').showModal();
+    }
+    $('detail').addEventListener('click', (e) => {
+      if (e.target === $('detail')) { $('detail').close(); return; } // klik mimo okno
+      if (e.target.closest('button')?.value !== 'cancel') return;
+      e.preventDefault();
+      $('detail').close();
+      // Mezitím ji mohl zrušit někdo jiný nebo mohla skončit.
+      const r = reservations.find((x) => x.id === detailed.id);
+      if (r && endOf(r) > Date.now()) askCancel(r);
+      else toast('Tahle rezervace už neplatí');
+    });
+
+    $('calendar').addEventListener('click', (e) => {
+      const at = (attr) => e.target.closest(`[data-${attr}]`);
+      if (at('week')) {
+        calWeek = +at('week').dataset.week;
+        if (ready) renderCalendar();
+      } else if (at('detail')) {
+        const r = reservations.find((x) => x.id === at('detail').dataset.detail);
+        if (r) showDetail(r);
+      } else if (at('cal-day')) {
+        pickStart(at('cal-day').dataset.calDay, state.now ? hhmm(Math.ceil(Date.now() / QUARTER) * QUARTER) : state.time);
+      } else if (at('cal-col')) {
+        const col = at('cal-col'), box = col.getBoundingClientRect();
+        const from = +$('cal-body').dataset.from, to = +$('cal-body').dataset.to;
+        const hour = from + Math.floor((e.clientY - box.top) / box.height * (to - from));
+        pickHour(col.dataset.calCol, Math.min(Math.max(hour, from), to - 1));
+      }
+    });
+
     let confirmed = null; // rezervace, na kterou se okno ptá
     $('list').addEventListener('click', (e) => {
       const r = reservations.find((x) => x.id === e.target.closest('[data-cancel]')?.dataset.cancel);
-      if (!r) return;
+      if (r) askCancel(r);
+    });
+    function askCancel(r) {
       confirmed = r;
       const running = canFinish(r);
       $('confirm-title').textContent = running ? 'Ukončit trénink?' : 'Zrušit rezervaci?';
@@ -576,7 +738,7 @@
       ['bg-field', 'text-busy'].forEach((c) => $('confirm-yes').classList.toggle(c, running));
       ['bg-busy', 'text-ink'].forEach((c) => $('confirm-yes').classList.toggle(c, !running));
       $('confirm').showModal();
-    });
+    }
     $('confirm').addEventListener('click', async (e) => {
       if (e.target === $('confirm')) { $('confirm').close(); return; } // klik mimo okno
       const r = confirmed, answer = e.target.closest('button')?.value;
