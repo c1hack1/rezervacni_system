@@ -8,6 +8,10 @@
   <title>Posilovna</title>
 
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏋️</text></svg>">
+  <!-- Ikona na ploše mobilu: Android bere manifest, iPhone apple-touch-icon. -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <meta name="apple-mobile-web-app-title" content="Posilovna">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap">
@@ -37,7 +41,11 @@
   <style type="text/tailwindcss">
     @layer base {
       html { color-scheme: dark; }
-      body { @apply bg-ink text-white font-sans antialiased; }
+      body {
+        @apply bg-ink text-white font-sans antialiased;
+        /* Po spuštění z plochy sahá stránka až pod výřez a spodní lištu. */
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      }
       button, select, input { touch-action: manipulation; }
       :focus-visible { @apply outline outline-2 outline-offset-2 outline-lime; }
     }
@@ -153,6 +161,9 @@
         </section>
       </div>
     </div>
+
+    <!-- Jen na mobilu v prohlížeči, po spuštění z plochy se neukazuje -->
+    <button type="button" id="install" class="chip w-full hidden">Přidat ikonu na plochu</button>
   </main>
 
   <!-- Potvrzení zrušení -->
@@ -167,8 +178,17 @@
     </form>
   </dialog>
 
+  <!-- Návod na ikonu tam, kde ji prohlížeč neumí přidat sám -->
+  <dialog id="install-help" aria-labelledby="install-title"
+          class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl bg-card text-white p-5 backdrop:bg-black/70">
+    <h2 id="install-title" class="heading">Ikona na plochu</h2>
+    <ol id="install-steps" class="mt-3 pl-5 list-decimal space-y-2"></ol>
+    <p id="install-note" class="mt-3 text-muted"></p>
+    <form method="dialog" class="mt-5"><button class="chip w-full" autofocus>Rozumím</button></form>
+  </dialog>
+
   <div id="toast" role="status"
-       class="fixed inset-x-4 bottom-6 mx-auto max-w-sm rounded-xl bg-white text-ink font-medium
+       class="fixed inset-x-4 bottom-[calc(1.5rem+env(safe-area-inset-bottom))] mx-auto max-w-sm rounded-xl bg-white text-ink font-medium
               text-center px-4 py-3 opacity-0 pointer-events-none transition-opacity"></div>
 
   <script>
@@ -574,6 +594,48 @@
         console.error(err);
         toast('Nepovedlo se to, zkus to znovu');
       }
+    });
+
+    // ---------- Ikona na plochu ----------
+    // iPad se hlásí jako Mac, pozná se podle dotykové obrazovky.
+    const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent)
+      || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/.test(navigator.userAgent);
+    const fromHomeScreen = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+    const INSTALL_HELP = isApple
+      ? {
+          steps: [
+            'Otevři tuhle stránku v Safari.',
+            'Klepni na Sdílet (čtvereček se šipkou nahoru). Když ho nevidíš, je pod třemi tečkami.',
+            'Vyber „Přidat na plochu“ a potvrď „Přidat“.',
+          ],
+          note: 'Po prvním otevření z plochy bude potřeba znovu zadat PIN.',
+        }
+      : {
+          steps: [
+            'Otevři tuhle stránku v Chromu.',
+            'Klepni na tři tečky vpravo nahoře.',
+            'Vyber „Přidat na plochu“ a potvrď.',
+          ],
+          note: '',
+        };
+
+    // Android umí ikonu přidat rovnou, iPhone to stránkám nedovolí.
+    let installPrompt = null;
+    if ((isApple || isAndroid) && !fromHomeScreen) {
+      $('install').classList.remove('hidden');
+      window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; });
+      window.addEventListener('appinstalled', () => $('install').classList.add('hidden'));
+    }
+    $('install').addEventListener('click', () => {
+      if (installPrompt) {
+        installPrompt.prompt();
+        installPrompt = null; // výzvu jde použít jen jednou, příště se ukáže návod
+        return;
+      }
+      setHTML('install-steps', INSTALL_HELP.steps.map((step) => `<li>${esc(step)}</li>`).join(''));
+      $('install-note').textContent = INSTALL_HELP.note;
+      $('install-help').showModal();
     });
 
     // ---------- Start ----------
